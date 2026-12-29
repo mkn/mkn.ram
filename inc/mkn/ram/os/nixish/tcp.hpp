@@ -47,6 +47,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <map>
 #include <unordered_set>
 
@@ -321,16 +322,8 @@ class SocketServer : public ASocketServer<T> {
     if (del.size()) closeFDs(fds, del);
   }
   virtual int poll(int timeout = 10) {
-    auto p = ::poll(m_fds, nfds, timeout);
-    if (errno == 11) {
-      mkn::kul::this_thread::sleep(timeout);
-      return 0;
-    } else if (errno == 2 || errno == 17 || errno == 32) {
-      // skip
-    } else if (errno) {
-      KLOG(ERR) << std::to_string(errno) << " - " << std::string(strerror(errno));
-      return -1;
-    }
+    auto const p = ::poll(m_fds, nfds, timeout);
+    if (p < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
     return p;
   }
   // A blocking socket, as on Linux: BSD/macOS accept() inherits the listening socket's O_NONBLOCK,
