@@ -37,9 +37,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "mkn/kul/log.hpp"
 #include "mkn/ram/http.hpp"
 #include "mkn/ram/https.hpp"
+#include "mkn/ram/tcp.hpp"
 
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <future>
@@ -59,6 +61,27 @@ void close_stdin_pipe() {
   if (fds[0] == STDIN_FILENO) return;  // stdin was already closed
   if (dup2(fds[0], STDIN_FILENO) < 0) KEXCEPTION("dup2 failed");
   ::close(fds[0]);
+}
+
+// The closed pipe is always ready (POLLHUP). A previous accept() can leave
+// EWOULDBLOCK set even when poll succeeds.
+void check_poll_errno() {
+  struct Server : mkn::ram::tcp::SocketServer<> {
+    Server() : SocketServer(0, false) { nfds = 1; }
+
+    int check(int fd, int error) {
+      m_fds[0] = {fd, POLLIN, 0};
+      errno = error;
+      auto const result = poll(0);
+      m_fds[0].fd = -1;  // don't close stdin in the destructor
+      return result;
+    }
+  } server;
+
+  if (server.check(STDIN_FILENO, EWOULDBLOCK) != 1 || server.check(-1, EBADF) != 0) {
+    std::cerr << "FAIL poll: stale errno changed the result" << std::endl;
+    std::_Exit(1);
+  }
 }
 
 mkn::ram::http::Response respond(mkn::ram::http::A1_1Request const&) {
@@ -94,6 +117,7 @@ void check(std::string const& name, std::uint16_t const port) {
 
 void test_closed_stdin() {
   close_stdin_pipe();
+  check_poll_errno();
 
   mkn::ram::http::MultiServer http(HTTP_PORT);
   http.withResponse(respond);
